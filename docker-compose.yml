@@ -1,0 +1,57 @@
+services:
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.11
+    ports:
+      - "9324:9324"
+    volumes:
+      - ./infra/elasticmq.conf:/opt/elasticmq.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9324/000000000000/pedidos?Action=GetQueueAttributes&AttributeName.1=QueueArn"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: plantonista
+      POSTGRES_PASSWORD: plantonista
+      POSTGRES_DB: plantonista
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./infra/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U plantonista"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  consumer:
+    build: .
+    command: python -m consumer.main
+    environment:
+      FILA_ENDPOINT: http://elasticmq:9324
+      DATABASE_URL: postgresql://plantonista:plantonista@postgres:5432/plantonista
+      LOG_CONSUMER: /app/logs/consumer.jsonl
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  publicador:
+    build: .
+    command: python -m publicador.publicar --limpar
+    environment:
+      FILA_ENDPOINT: http://elasticmq:9324
+      DATABASE_URL: postgresql://plantonista:plantonista@postgres:5432/plantonista
+      LOG_CONSUMER: /app/logs/publicador.jsonl
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      consumer:
+        condition: service_started
+    restart: "no"
