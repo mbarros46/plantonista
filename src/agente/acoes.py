@@ -53,11 +53,16 @@ def executar(investigacao, sqs):
 
     tipo = investigacao["acao_proposta"]["tipo"]
     pedido_id = investigacao["mensagem"]["pedido_id"]
-    handle = investigacao["_receipt_handle"]
 
     if tipo == "escalar":
         caminho = escalar(investigacao)
         return f"escalado em {caminho}"
+
+    # Handle novo, porque o agente releu a DLQ desde que a investigacao comecou.
+    # E antes de publicar: se a mensagem ja saiu da DLQ, alguem ja tratou dela.
+    handle = fila.buscar(
+        sqs, config.FILA_DLQ, investigacao["mensagem"]["dlq_message_id"]
+    )["ReceiptHandle"]
 
     if tipo == "descartar":
         fila.apagar(sqs, config.FILA_DLQ, handle)

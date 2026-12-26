@@ -72,15 +72,45 @@ MENSAGEM_DLQ = {
 
 
 class FilaFalsa:
-    """So o suficiente do boto3 pro loop e pras ferramentas andarem."""
+    """Uma DLQ em memoria com o comportamento do ElasticMQ que ja nos mordeu.
+
+    Cada leitura gera um ReceiptHandle novo e invalida o anterior, uma leitura
+    traz no maximo 10 mensagens, e mensagem com visibilidade > 0 fica escondida.
+    """
 
     def __init__(self, mensagens=None):
-        self.mensagens = mensagens if mensagens is not None else [MENSAGEM_DLQ]
+        self.mensagens = list(mensagens) if mensagens is not None else [MENSAGEM_DLQ]
         self.publicadas = []
         self.apagadas = []
+        self.escondidas = set()
+        self.handles = {}
+        self.leituras = 0
 
-    def receive_message(self, **_):
-        return {"Messages": list(self.mensagens)}
+    def receive_message(self, MaxNumberOfMessages=1, VisibilityTimeout=5, **_):
+        lote = []
+        for mensagem in self.mensagens:
+            if mensagem["MessageId"] in self.escondidas:
+                continue
+            if len(lote) == min(MaxNumberOfMessages, 10):
+                break
+            self.leituras += 1
+            handle = f"handle-{self.leituras}"
+            self.handles[mensagem["MessageId"]] = handle
+            if VisibilityTimeout > 0:
+                self.escondidas.add(mensagem["MessageId"])
+            lote.append(dict(mensagem, ReceiptHandle=handle))
+        return {"Messages": lote}
+
+    def _dono(self, handle):
+        for message_id, atual in self.handles.items():
+            if atual == handle:
+                return message_id
+        raise RuntimeError("ReceiptHandleIsInvalid")
+
+    def change_message_visibility(self, ReceiptHandle, VisibilityTimeout, **_):
+        dono = self._dono(ReceiptHandle)
+        if VisibilityTimeout == 0:
+            self.escondidas.discard(dono)
 
     def send_message(self, QueueUrl, MessageBody, MessageAttributes=None, **_):
         self.publicadas.append(
@@ -89,7 +119,18 @@ class FilaFalsa:
         return {"MessageId": "msg-novo"}
 
     def delete_message(self, QueueUrl, ReceiptHandle, **_):
-        self.apagadas.append((QueueUrl, ReceiptHandle))
+        dono = self._dono(ReceiptHandle)
+        self.mensagens = [m for m in self.mensagens if m["MessageId"] != dono]
+        self.apagadas.append((QueueUrl, dono))
+
+
+def mensagem_numero(n):
+    return dict(
+        MENSAGEM_DLQ,
+        MessageId=f"msg-{n}",
+        Body=json.dumps({"pedido_id": f"PED-{n}"}),
+        Attributes={"SentTimestamp": str(1000 + n)},
+    )
 
 
 @pytest.fixture

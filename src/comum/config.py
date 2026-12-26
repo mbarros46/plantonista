@@ -31,3 +31,6 @@ DIR_ESCALACOES = Path(os.getenv("DIR_ESCALACOES", RAIZ / "escalacoes"))
 
 # O agente so pode ler codigo daqui pra baixo.
 DIR_CODIGO_LEGIVEL = RAIZ / "src"
+
+# E so estas pastas: publicador/ e eval/ guardam a resposta esperada de cada caso.
+PACOTES_LEGIVEIS = ("consumer", "comum")

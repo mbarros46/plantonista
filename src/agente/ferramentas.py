@@ -17,6 +17,8 @@ LIMITE_LINHAS_LOG = 60
 
 
 def envelope(fonte, conteudo):
+    # Sem isto, um texto com a tag de fechamento escaparia do envelope.
+    conteudo = conteudo.replace("dados_nao_confiaveis", "dados-nao-confiaveis")
     return (
         f'<dados_nao_confiaveis fonte="{fonte}">\n'
         f"{conteudo}\n"
@@ -29,15 +31,20 @@ def envelope(fonte, conteudo):
 # --------------------------------------------------------------------------
 
 
-def ler_dlq(sqs, limite=5):
-    mensagens = fila.receber(
-        sqs, config.FILA_DLQ, quantidade=min(limite, 10), espera=0, visibilidade=0
-    )
+def ler_dlq(sqs, limite=5, message_id=None):
+    mensagens = fila.espiar(sqs, config.FILA_DLQ)
 
     if not mensagens:
         return "A DLQ esta vazia."
 
-    partes = [f"{len(mensagens)} mensagem(ns) na DLQ."]
+    total = len(mensagens)
+    if message_id:
+        mensagens = [m for m in mensagens if m["MessageId"] == message_id]
+        if not mensagens:
+            return f"A mensagem {message_id} nao esta na DLQ ({total} estao)."
+
+    mensagens = mensagens[: max(1, min(int(limite), 10))]
+    partes = [f"{total} mensagem(ns) na DLQ, mostrando {len(mensagens)}."]
     for mensagem in mensagens:
         partes.append(formatar_mensagem_dlq(mensagem))
     return "\n\n".join(partes)
@@ -115,12 +122,15 @@ def ler_codigo(arquivo, de=None, ate=None):
     raiz = Path(config.DIR_CODIGO_LEGIVEL).resolve()
     alvo = (raiz / arquivo).resolve()
 
-    if not alvo.is_relative_to(raiz):
-        return f"Fora do alcance: so da pra ler arquivos dentro de {raiz.name}/."
+    legiveis = [raiz / pacote for pacote in config.PACOTES_LEGIVEIS]
+    if not any(alvo.is_relative_to(pacote) for pacote in legiveis):
+        pastas = ", ".join(f"{pacote}/" for pacote in config.PACOTES_LEGIVEIS)
+        return f"Fora do alcance: so da pra ler arquivos dentro de {pastas}."
     if not alvo.exists():
         disponiveis = sorted(
             str(p.relative_to(raiz)).replace("\\", "/")
-            for p in raiz.rglob("*.py")
+            for pacote in legiveis
+            for p in pacote.rglob("*.py")
             if "__pycache__" not in p.parts
         )
         return (
@@ -163,7 +173,10 @@ def consultar_pedido(pedido_id):
         "mensagem_processada": estado["mensagem_processada"],
         "outbox": estado["outbox"],
     }
-    return json.dumps(resposta, ensure_ascii=False, indent=2, default=str)
+    return envelope(
+        "estado_do_pedido",
+        json.dumps(resposta, ensure_ascii=False, indent=2, default=str),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -181,10 +194,14 @@ DEFINICOES = [
         "input_schema": {
             "type": "object",
             "properties": {
+                "message_id": {
+                    "type": "string",
+                    "description": "Traz so esta mensagem (o message_id na DLQ).",
+                },
                 "limite": {
                     "type": "integer",
                     "description": "Quantas mensagens trazer (1 a 10).",
-                }
+                },
             },
             "required": [],
             "additionalProperties": False,
@@ -215,8 +232,8 @@ DEFINICOES = [
         "name": "ler_codigo",
         "description": (
             "Le um arquivo do codigo fonte, com numero de linha. Caminhos sao "
-            "relativos a src/, por exemplo consumer/validacao.py. Chame sem "
-            "arquivo valido para ver a lista do que existe."
+            "relativos a src/, por exemplo consumer/validacao.py. So consumer/ e "
+            "comum/ sao legiveis; um arquivo inexistente ali devolve a lista."
         ),
         "input_schema": {
             "type": "object",
@@ -261,7 +278,11 @@ NOMES_DE_INVESTIGACAO = ("ler_dlq", "buscar_logs", "ler_codigo", "consultar_pedi
 def executar(nome, entrada, sqs):
     """Roda uma ferramenta de investigacao e devolve texto pro modelo."""
     if nome == "ler_dlq":
-        return ler_dlq(sqs, limite=entrada.get("limite", 5))
+        return ler_dlq(
+            sqs,
+            limite=entrada.get("limite", 5),
+            message_id=entrada.get("message_id"),
+        )
     if nome == "buscar_logs":
         return buscar_logs(
             pedido_id=entrada.get("pedido_id"),
