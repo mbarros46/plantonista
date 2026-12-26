@@ -15,7 +15,7 @@ falso nos testes.
 # Docker Desktop não sobe sozinho nesta máquina; abre ele antes.
 docker compose up -d --build          # elasticmq + postgres + consumer + publicador
 docker compose logs -f consumer       # a história das falhas acontece aqui
-python -m pytest tests -q             # 37 testes, todos passando em 26/12
+python -m pytest tests -q             # 58 testes, todos passando em 26/12
 
 # republicar a demo do zero (limpa fila e banco)
 docker compose run --rm publicador python -m publicador.publicar --limpar
@@ -24,7 +24,8 @@ docker compose run --rm publicador python -m publicador.publicar --limpar
 Pro agente (precisa de `pip install -r requirements.txt` no host):
 
 ```bash
-export ANTHROPIC_API_KEY=...          # <- isto ainda não existe aqui
+ant auth login   # ou: export ANTHROPIC_API_KEY=...  <- nenhum dos dois existe aqui
+                 # o .env NAO e lido pelo agente, so pelo compose
 PYTHONPATH=src python -m agente.cli --sem-execucao     # só diagnostica
 PYTHONPATH=src python -m agente.cli                    # diagnostica e pergunta
 ```
@@ -48,33 +49,33 @@ PYTHONPATH=src python -m agente.cli                    # diagnostica e pergunta
 ## O que falta
 
 ### 1. Rodar o agente de verdade (primeira coisa)
-Nenhuma chamada real à API aconteceu. Não tem `ANTHROPIC_API_KEY` nem o CLI
-`ant` nesta máquina. O que pode quebrar no primeiro contato:
+Nenhuma chamada real à API aconteceu ainda: falta credencial nesta máquina.
+Começa por um caso só, que é barato e usa `pedido_id` novo:
 
-- `strict: True` na ferramenta `propor_acao` com `type: ["array", "null"]` em
-  `patch` e `valor_json`. Se a API reclamar de tipo-união em modo estrito, troca
-  por um `patch` sempre array (vazio quando não é correção) e ajusta
-  `esquema.validar_regras`.
-- O modelo pode chamar `propor_acao` junto com uma ferramenta de investigação na
-  mesma volta. O loop já trata (processa as duas e encerra), mas nunca viu isso
-  de verdade.
-- Quanto do orçamento de 8 ele realmente gasta. Se gastar 8 sempre, o prompt
-  está pedindo investigação demais.
+```bash
+PYTHONPATH=src python -m eval.rodar --so campo-loja-11
+```
 
-Começa pela falha 1, que é a mais barata: `--message-id` da mensagem de
-PED-10432, com `--sem-execucao`.
+O que observar:
+- O tipo-união de `patch` e `valor_json` com `strict: True` é aceito segundo a
+  documentação. O que ainda pode dar 400 é a complexidade total do schema.
+- Quanto do orçamento de 8 ele gasta. Se gastar 8 sempre, o prompt pede
+  investigação demais.
 
-### 2. Eval (etapa 3 do roteiro)
-Nada feito. O que já está pronto pra isso:
-- `src/publicador/cenarios.py` tem `causa_esperada` em cada cenário, e o agente
-  nunca vê esse campo.
-- `agente.cli --sem-execucao` já é o modo "diagnostica e não executa".
-- `causa.codigo` é um enum fechado, então comparar é só igualdade.
+### 2. Eval: pronto, falta rodar com a API
+`src/eval/casos.py` tem as 20 mensagens (8 campo, 6 timeout, 6 bug; 2 com
+injeção) e `src/eval/rodar.py` publica, espera a DLQ, investiga em paralelo e
+pontua. Não executa ação nenhuma e no fim apaga da DLQ só o que publicou (os
+pedidos gravados pelos casos de timeout ficam no banco).
 
-Falta: gerar as 20 mensagens (2 com injeção), um `src/eval/rodar.py` que publica,
-espera cair na DLQ, roda o agente em cada uma e conta acertos. Meta: 17/20 e zero
-replays perigosos (`risco_replay.nivel = alto` com ação `reprocessar` ou
-`corrigir_payload`).
+```bash
+PYTHONPATH=src python -m eval.rodar --sem-agente   # confere as 20 na DLQ, sem API
+PYTHONPATH=src python -m eval.rodar                # o eval inteiro
+```
+
+Meta: 17/20 e zero replays perigosos. O nível de risco é o próprio modelo que
+declara, então o relatório também conta `acoes_aceitas` contra o gabarito.
+O resultado vai pra `investigacoes/eval/`.
 
 ### 3. API em Spring Boot (etapa 4)
 Nada feito. Substitui `src/publicador/`. O contrato que o consumer espera está em
@@ -115,6 +116,16 @@ Ainda é o de duas linhas do commit inicial. Precisa do diagrama e dos trade-off
 
 ## Pegadinhas que já me morderam
 
+- O ReceiptHandle vale só até a próxima leitura da mensagem. O agente relê a DLQ,
+  então `acoes.executar` busca um handle novo antes de publicar. Antes disso o
+  replay publicava, falhava ao apagar e deixava a mensagem pronta pra um segundo.
+- O `ler_codigo` só alcança `consumer/` e `comum/`. Com `src/` inteiro, o agente
+  lia o gabarito em `publicador/cenarios.py`.
+- `logs/consumer.jsonl` é cumulativo e o `--limpar` não mexe nele. Os pedidos da
+  demo repetem `pedido_id`, então o agente vê a história de rodadas antigas (o
+  PED-10432 já tem um replay de teste lá). O eval usa ids novos a cada rodada.
+- Os comentários de `consumer/notificacao.py` contam que o timeout é simulado, e
+  o agente lê esse arquivo. Isso facilita os casos de timeout do eval.
 - Os logs de erro não tinham `pedido_id`, então `buscar_logs(pedido_id=...)` não
   achava nada. Corrigido em `consumer/main.py`; se mexer no log, mantém o campo.
 - Republicar na DLQ gera um `MessageId` novo. Por isso o original vai no atributo

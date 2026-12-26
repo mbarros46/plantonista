@@ -181,14 +181,6 @@ def main():
     )
     argumentos = parser.parse_args()
 
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print(
-            vermelho("ANTHROPIC_API_KEY nao esta definida.")
-            + " O agente precisa dela; a fila e o consumer nao.",
-            file=sys.stderr,
-        )
-        return 2
-
     sqs = fila.cliente()
     plantonista = loop.Plantonista(anthropic.Anthropic(), sqs, limite=argumentos.limite)
 
@@ -197,6 +189,17 @@ def main():
     except loop.SemMensagem as problema:
         print(f"Nada a investigar: {problema}")
         return 0
+    except (TypeError, anthropic.AuthenticationError) as problema:
+        # Sem credencial nenhuma, o SDK levanta TypeError na primeira chamada.
+        if isinstance(problema, TypeError) and "authentication" not in str(problema):
+            raise
+        print(
+            vermelho("Sem credencial valida da API.")
+            + " Rode `ant auth login` ou defina ANTHROPIC_API_KEY."
+            " So o agente precisa disso; a fila e o consumer nao.",
+            file=sys.stderr,
+        )
+        return 2
 
     if argumentos.json:
         publico = {k: v for k, v in investigacao.items() if not k.startswith("_")}
@@ -222,7 +225,11 @@ def main():
     investigacao["aprovacao"]["decidido_por"] = getpass.getuser()
     investigacao["aprovacao"]["decidido_em"] = registro.agora()
 
-    resultado = acoes.executar(investigacao, sqs)
+    try:
+        resultado = acoes.executar(investigacao, sqs)
+    except fila.MensagemSumiu as problema:
+        print(vermelho(f"  nada executado: {problema}. Alguem ja tratou dela?"))
+        return 1
     salvar(investigacao)
     print(verde(f"  {resultado}"))
     print(apagado(f"  investigacao salva em {caminho}"))

@@ -11,7 +11,8 @@ Arquitetura que voce esta investigando:
 - Um consumer em Python que valida, grava o pedido no Postgres e entrega um
   evento de notificacao por uma outbox. Depois de {config.MAX_TENTATIVAS} falhas,
   a mensagem vai pra DLQ.
-- O codigo do consumer esta em src/, que voce pode ler com ler_codigo.
+- O codigo do consumer esta em consumer/ e comum/, que voce pode ler com
+  ler_codigo.
 
 Como trabalhar:
 1. Comece lendo a DLQ pra saber de que mensagem se trata.
@@ -55,11 +56,7 @@ protecao_idempotencia.verificada_em.
 Escreva em portugues, direto, sem floreio."""
 
 
-def primeira_mensagem(message_id=None):
-    if message_id:
-        alvo = f"Investigue a mensagem {message_id} que esta na DLQ."
-    else:
-        alvo = "Investigue a mensagem mais antiga que esta parada na DLQ."
+def primeira_mensagem(message_id):
     return (
-        f"{alvo} Comece lendo a DLQ, siga as evidencias e termine com propor_acao."
+        f"Investigue a mensagem {message_id} que esta na DLQ. Comece lendo a DLQ, siga as evidencias e termine com propor_acao."
     )

@@ -65,6 +65,45 @@ def receber(sqs, nome_da_fila, quantidade=1, espera=1, visibilidade=None):
     return sqs.receive_message(**parametros).get("Messages", [])
 
 
+class MensagemSumiu(Exception):
+    pass
+
+
+def espiar(sqs, nome_da_fila, lease=30):
+    """Todas as mensagens da fila, da mais antiga pra mais nova, sem consumir.
+
+    O SQS entrega no maximo 10 por leitura. Entao cada lote fica escondido
+    enquanto o proximo e lido, e no fim todas voltam a ficar visiveis.
+    """
+    vistas = {}
+    try:
+        while True:
+            lote = receber(sqs, nome_da_fila, 10, espera=0, visibilidade=lease)
+            novas = [m for m in lote if m["MessageId"] not in vistas]
+            if not novas:
+                break
+            vistas.update({m["MessageId"]: m for m in novas})
+    finally:
+        for mensagem in vistas.values():
+            sqs.change_message_visibility(
+                QueueUrl=url(nome_da_fila),
+                ReceiptHandle=mensagem["ReceiptHandle"],
+                VisibilityTimeout=0,
+            )
+    return sorted(
+        vistas.values(),
+        key=lambda m: int((m.get("Attributes") or {}).get("SentTimestamp") or 0),
+    )
+
+
+def buscar(sqs, nome_da_fila, message_id):
+    """Le a mensagem de novo. O ReceiptHandle vale so ate a proxima leitura."""
+    for mensagem in espiar(sqs, nome_da_fila):
+        if mensagem["MessageId"] == message_id:
+            return mensagem
+    raise MensagemSumiu(f"mensagem {message_id} nao esta em {nome_da_fila}")
+
+
 def apagar(sqs, nome_da_fila, receipt_handle):
     sqs.delete_message(QueueUrl=url(nome_da_fila), ReceiptHandle=receipt_handle)
 

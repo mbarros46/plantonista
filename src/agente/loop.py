@@ -23,9 +23,7 @@ class SemMensagem(Exception):
 
 def localizar_mensagem(sqs, message_id=None):
     """Espia a DLQ e devolve a mensagem alvo, sem consumir."""
-    mensagens = fila.receber(
-        sqs, config.FILA_DLQ, quantidade=10, espera=0, visibilidade=0
-    )
+    mensagens = fila.espiar(sqs, config.FILA_DLQ)
     if not mensagens:
         raise SemMensagem("a DLQ esta vazia")
 
@@ -70,7 +68,7 @@ class Plantonista:
         self.passos = []
         self.rejeicoes = 0
 
-        mensagens = [{"role": "user", "content": prompt.primeira_mensagem(message_id)}]
+        mensagens = [{"role": "user", "content": prompt.primeira_mensagem(mensagem["MessageId"])}]
         diagnostico = None
         texto_final = ""
 
@@ -99,6 +97,13 @@ class Plantonista:
 
             chamadas = [b for b in resposta.content if b.type == "tool_use"]
             if not chamadas:
+                break
+
+            if resposta.stop_reason != "tool_use":
+                # O input pode ter vindo pela metade: nenhuma chamada roda.
+                diagnostico = self._diagnostico_de_escalacao(
+                    f"A resposta do modelo foi cortada ({resposta.stop_reason})."
+                )
                 break
 
             mensagens.append({"role": "assistant", "content": resposta.content})
@@ -232,7 +237,7 @@ class Plantonista:
     def _montar(self, mensagem, diagnostico, texto_final):
         investigacao = {
             "schema_version": esquema.VERSAO,
-            "investigacao_id": f"inv_{registro.agora()}_{uuid.uuid4().hex[:4]}",
+            "investigacao_id": f"inv_{registro.agora().replace(':', '-')}_{uuid.uuid4().hex[:4]}",
             "criado_em": registro.agora(),
             "modelo": self.modelo,
             "mensagem": bloco_mensagem(mensagem),
@@ -253,7 +258,6 @@ class Plantonista:
             "seguranca": diagnostico["seguranca"],
             "resumo_do_agente": texto_final,
         }
-        investigacao["_receipt_handle"] = mensagem["ReceiptHandle"]
         investigacao["_corpo_original"] = mensagem["Body"]
         investigacao["_atributos_originais"] = fila.atributos_de_sqs(mensagem)
         return investigacao

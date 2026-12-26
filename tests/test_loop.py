@@ -9,6 +9,7 @@ from conftest import (
     ClienteFalso,
     Resposta,
     diagnostico_valido,
+    mensagem_numero,
 )
 
 
@@ -149,3 +150,42 @@ def test_dlq_vazia_nao_vira_investigacao(sqs):
     sqs.mensagens = []
     with pytest.raises(loop.SemMensagem):
         plantonista([Resposta([])], sqs).investigar()
+
+
+def test_sem_id_investiga_a_mais_antiga_e_diz_qual_e(sqs):
+    """O modelo e o codigo precisam estar falando da mesma mensagem."""
+    sqs.mensagens = [mensagem_numero(n) for n in (15, 3, 9)]
+    agente = plantonista(
+        [Resposta([BlocoFerramenta("propor_acao", diagnostico_valido())])], sqs
+    )
+
+    investigacao = agente.investigar()
+
+    assert investigacao["mensagem"]["dlq_message_id"] == "msg-3"
+    assert "msg-3" in agente.cliente.chamadas[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("parada", ["max_tokens", "schema_enforcement_failed"])
+def test_resposta_cortada_nao_roda_ferramenta(sqs, parada):
+    """Fora de tool_use, o input da ferramenta pode ter vindo pela metade."""
+    cortada = Resposta(
+        [BlocoFerramenta("propor_acao", diagnostico_valido())], stop_reason=parada
+    )
+
+    investigacao = plantonista([cortada], sqs).investigar()
+
+    assert investigacao["acao_proposta"]["tipo"] == "escalar"
+    assert parada in investigacao["causa"]["resumo"]
+
+
+def test_investigacao_salva_num_arquivo_com_nome_valido(sqs, tmp_path, monkeypatch):
+    """Dois-pontos no nome faz o Windows gravar noutro lugar ou recusar."""
+    from agente import cli
+
+    monkeypatch.setattr(cli.config, "DIR_INVESTIGACOES", tmp_path)
+    resposta = Resposta([BlocoFerramenta("propor_acao", diagnostico_valido())])
+
+    caminho = cli.salvar(plantonista([resposta], sqs).investigar())
+
+    assert ":" not in caminho.name
+    assert [p.name for p in tmp_path.iterdir()] == [caminho.name]
